@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+
+# mln-import: Scans the current directory for media downloaded by yt-dlp
+# and converts them into the .mln caching system, including associated subtitles.
+#
+# It looks for files matching the format:
+#   "TITLE.EXTRACTOR-ID.EXTENSION" (e.g., "Cool Song.Youtube-abcdef123.mp4")
+#
+# For each matching file, it will:
+# 1. Construct the media URL (e.g., https://youtube.com/watch?v=abcdef123).
+# 2. Hash the URL to determine its canonical cache filename.
+# 3. Move the media file AND any associated .vtt subtitle files to the cache.
+# 4. Create a new "TITLE.mln" file in the current directory containing the URL.
+
+set -e # Exit immediately on error
+
+# --- Configuration ---
+# This MUST match the cache directory used by your 'mln' utility.
+CACHE_DIR="$HOME/.cache/mln"
+
+# --- Pre-flight Checks ---
+command -v sha256sum >/dev/null 2>&1 || { echo "Error: sha256sum command not found." >&2; exit 1; }
+mkdir -p "$CACHE_DIR"
+
+echo "Scanning for media files to import..."
+echo "Cache directory is: $CACHE_DIR"
+echo "---"
+
+# --- Main Logic ---
+file_count=0
+imported_count=0
+
+# Use find to safely handle filenames with spaces or special characters.
+find . -maxdepth 1 -type f -name "*.Youtube-*" | while read -r filepath; do
+    file_count=$((file_count + 1))
+    filename=$(basename "$filepath")
+
+    # 1. EXTRACT FILE PARTS using Bash Parameter Expansion
+    ext="${filename##*.}"
+
+    # Ignore specifically excluded extensions for the *primary* media file
+    case "$ext" in
+        json|vtt|part)
+            # We skip .vtt here because we only want to trigger on the main video/audio file
+            continue
+            ;;
+    esac
+
+    base_no_ext="${filename%.*}"
+    title="${base_no_ext%.Youtube-*}"
+    video_id="${base_no_ext##*.Youtube-}"
+
+    if [ -z "$title" ] || [ -z "$video_id" ]; then
+        echo "Skipping (could not parse format): $filename"
+        continue
+    fi
+
+    # 2. CONSTRUCT THE URL
+    url="https://youtube.com/watch?v=${video_id}"
+
+    # 3. HASH THE URL to get the target cache path
+    url_hash=$(echo -n "$url" | sha256sum | awk '{print $1}')
+    cache_file_path="${CACHE_DIR}/${url_hash}.${ext}"
+    
+    # 4. CREATE THE .MLN FILENAME
+    sanitized_title=$(echo "$title" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's@[/\\?%*:|"<>]@_@g' -e 's/_\{2,\}/_/g' -e 's/^_//' -e 's/_$//')
+    mln_filename="${sanitized_title}.mln"
+
+    # --- SAFETY CHECKS ---
+    if [ -e "$cache_file_path" ]; then
+        echo "Skipping (cache file already exists): $filename -> $cache_file_path"
+        continue
+    fi
+    if [ -e "$mln_filename" ]; then
+        echo "Skipping (.mln file already exists): $mln_filename"
+        continue
+    fi
+
+    # 5. PROCESS THE FILES
+    echo "Importing: $filename"
+    echo "  - Title: $title"
+    echo "  - URL: $url"
+    
+    # Move the original media file to its new home in the cache
+    echo "  - Moving to: $cache_file_path"
+    mv "$filepath" "$cache_file_path"
+    
+    # --- Find and move associated subtitle files ---
+    # Get the base of the cache filename (e.g., /path/to/cache/HASH)
+    cache_base_no_ext="${cache_file_path%.*}"
+    # Look for any files that start with the same base name and end in .vtt
+    for subtitle_file in "${base_no_ext}"*.vtt; do
+        # The glob returns itself if no files are found, so we must check for existence.
+        if [ -e "$subtitle_file" ]; then
+            # Extract the subtitle suffix (e.g., ".en.vtt", ".de.vtt")
+            subtitle_suffix="${subtitle_file#$base_no_ext}"
+            target_subtitle_path="${cache_base_no_ext}${subtitle_suffix}"
+
+            echo "  - Found associated subtitle: $subtitle_file"
+            echo "    -> Moving to: $target_subtitle_path"
+            mv "$subtitle_file" "$target_subtitle_path"
+        fi
+    done
+
+    # Create the .mln file in the current directory
+    echo "  - Creating: $mln_filename"
+    echo "$url" > "$mln_filename"
+    
+    imported_count=$((imported_count + 1))
+    echo
+done
+
+echo "---"
+echo "Import complete. Scanned $file_count potential files, imported $imported_count."

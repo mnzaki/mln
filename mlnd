@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+
+# mlnd: A tool to manage and synchronize a directory of .mln files from a playlist.
+#
+# 'mlnd [url]' initializes the current directory for a new playlist.
+# 'mlnd' synchronizes the directory, creating numbered .mln files and removing
+# stale entries to keep it perfectly in sync with the remote playlist.
+# Includes special handling for SoundCloud Likes to reverse the playlist order.
+
+set -e # Exit immediately if a command exits with a non-zero status.
+
+# --- Configuration ---
+CONFIG_FILE=".mlnd"
+PADDING_WIDTH=5 # Use a fixed width of 5 for filename prefixes.
+
+# --- Usage Information ---
+print_usage() {
+    echo "Usage: $(basename "$0") [playlist_url]" >&2
+    echo "  - With URL: Initializes the current directory for a new playlist." >&2
+    echo "  - Without URL: Synchronizes the directory with the existing playlist." >&2
+}
+
+# --- Pre-flight Checks ---
+command -v yt-dlp >/dev/null 2>&1 || { echo "Error: yt-dlp is not installed or not in your PATH." >&2; exit 1; }
+
+# --- Argument Parsing and URL Resolution ---
+PLAYLIST_URL=""
+
+if [ -n "$1" ]; then
+    # INITIALIZATION mode
+    PLAYLIST_URL="$1"
+    if [ -e "$CONFIG_FILE" ]; then
+        echo "Error: Directory is already initialized. '$CONFIG_FILE' exists." >&2
+        exit 1
+    fi
+    echo "$PLAYLIST_URL" > "$CONFIG_FILE"
+    echo "Initialized directory. Run '$(basename "$0")' again to synchronize."
+    exit 0
+else
+    # SYNCHRONIZATION mode
+    if [ ! -r "$CONFIG_FILE" ]; then
+        echo "Error: Directory not initialized. No '$CONFIG_FILE' found." >&2
+        print_usage
+        exit 1
+    fi
+    PLAYLIST_URL=$(cat "$CONFIG_FILE")
+fi
+
+# --- Synchronization Logic ---
+
+# Check for special URL cases, like SoundCloud Likes
+YTDLP_EXTRA_ARGS=() # Initialize as an empty array
+IS_REVERSE=
+if [[ "$PLAYLIST_URL" == *soundcloud.com/*/likes* ]]; then
+    echo "SoundCloud Likes URL detected. Reversing playlist to have newest items last."
+    YTDLP_EXTRA_ARGS+=(--playlist-reverse)
+    IS_REVERSE=true
+fi
+
+echo "Synchronizing playlist..."
+
+# Use a Bash 4+ associative array to keep track of the files we expect to see.
+declare -A expected_files
+
+# Step 1: Fetch the latest playlist contents and create/update .mln files.
+# The loop reads three lines at a time: index, title, and url.
+total_playlist_entries=
+while IFS= read -r index; do
+    index=$((10#$index))
+    IFS= read -r title || continue
+    IFS= read -r url || continue
+
+    if [ -n "$IS_REVERSE" ]; then
+        if [ -z "$total_playlist_entries" ]; then
+          total_playlist_entries=$((index + 1))
+        fi
+        index=$((total_playlist_entries - index))
+    fi
+    # CRITICAL FIX: Force base-10 interpretation of the index to prevent octal errors.
+    # The $((10#$index)) syntax handles numbers like "08" and "09" correctly.
+    formatted_index=$(printf "%0${PADDING_WIDTH}d" "$index")
+
+    # Sanitize the title to create a valid and clean filename.
+    sanitized_title=$(echo "$title" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's@[/\\?%*:|"<>]@_@g' -e 's/_\{2,\}/_/g' -e 's/^_//' -e 's/_$//')
+
+    if [ -z "$sanitized_title" ]; then
+        echo "Warning: Skipping entry with empty title (Index: $index)."
+        continue
+    fi
+
+    filename="${formatted_index}_${sanitized_title}.mln"
+    expected_files["$filename"]=1
+
+    if [ ! -e "$filename" ]; then
+        echo "Creating: $filename"
+        echo "$url" > "$filename"
+    fi
+done < <(yt-dlp --flat-playlist --ignore-errors "${YTDLP_EXTRA_ARGS[@]}" --print '%(playlist_index)s' --print '%(title)s' --print '%(webpage_url)s' "$PLAYLIST_URL")
+
+# Step 2: Remove any .mln files that are no longer in the playlist.
+# This loop will correctly clean up the directory if the remote playlist becomes empty.
+for existing_file in *.mln; do
+    # The glob will return '*.mln' literally if no files are found.
+    # This check ensures we only proceed if a file actually exists.
+    if [ -e "$existing_file" ]; then
+        # Check if the existing file is in our list of expected files.
+        if [[ -z "${expected_files[$existing_file]}" ]]; then
+            echo "Removing stale entry: $existing_file"
+            rm "$existing_file"
+        fi
+    fi
+done
+
+echo "---"
+echo "Synchronization complete."
