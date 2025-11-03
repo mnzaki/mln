@@ -7,88 +7,89 @@
 set -e # Exit immediately if a command exits with a non-zero status.
 
 # --- Configuration ---
+OFFLINE=${OFFLINE:-}
 CACHE_DIR="$HOME/.cache/mln"
 STORAGE_DIR="$HOME/.mln/storage"
 # Default yt-dlp options: best video up to 720p + best audio, with all subtitles.
 YTDL_OPTS=(
-    -f 'bestvideo[height<=?720]+bestaudio/best'
-    --write-subs
-    --write-auto-subs
+  -f 'bestvideo[height<=?720]+bestaudio/best'
+  --write-subs
+  --write-auto-subs
 )
 
 # --- Functions ---
 print_usage() {
-    echo "Usage: $(basename "$0") [-p] [-s] <url | /path/to/file.mln>"
-    echo "  -p : Open the media file with the default OS application (open/xdg-open)."
-    echo "  -s : Save to permanent storage (~/.mln/storage) instead of cache."
-    echo "       If the file is already in the cache, it will be moved to storage."
-    echo "  -v : Print verbose output."
-    echo "  Default behavior is to echo the path to the cached file."
+  echo "Usage: $(basename "$0") [-p] [-s] <url | /path/to/file.mln>"
+  echo "  -p : Open the media file with the default OS application (open/xdg-open)."
+  echo "  -s : Save to permanent storage (~/.mln/storage) instead of cache."
+  echo "     If the file is already in the cache, it will be moved to storage."
+  echo "  -v : Print verbose output."
+  echo "  Default behavior is to echo the path to the cached file."
 }
 
 do_open() {
-    local filepath="$1"
-    say "Opening: $filepath"
-    case "$(uname -s)" in
-        Darwin) open "$filepath" &>/dev/null & ;;
-        Linux)  xdg-open "$filepath" &>/dev/null & ;;
-        *) shout "Error: Unsupported OS for '-p'."; exit 1 ;;
-    esac
+  local filepath="$1"
+  say "Opening: $filepath"
+  case "$(uname -s)" in
+    Darwin) open "$filepath" &>/dev/null & ;;
+    Linux)  xdg-open "$filepath" &>/dev/null & ;;
+    *) shout "Error: Unsupported OS for '-p'."; exit 1 ;;
+  esac
 }
 
 is_download_running() {
-    local url_to_check="$1"
-    # Check the process list for a yt-dlp command containing the exact URL.
-    # - The `[y]t-dlp` trick prevents grep from matching its own process.
-    # - `grep -Fq` searches for a fixed string quietly, only returning an exit code.
-    if ps -ef | grep '[y]t-dlp' | grep -Fq -- "$url_to_check"; then
-        return 0 # Process is running
-    else
-        return 1 # Process is not running
-    fi
+  local url_to_check="$1"
+  # Check the process list for a yt-dlp command containing the exact URL.
+  # - The `[y]t-dlp` trick prevents grep from matching its own process.
+  # - `grep -Fq` searches for a fixed string quietly, only returning an exit code.
+  if ps -ef | grep '[y]t-dlp' | grep -Fq -- "$url_to_check"; then
+    return 0 # Process is running
+  else
+    return 1 # Process is not running
+  fi
 }
 
 # This function is called when the input is a URL.
 # It fetches metadata and creates a descriptive .mln file if one doesn't already exist.
 create_mln_from_url_if_needed() {
-    local url="$1"
-    say "Looking it up"
+  local url="$1"
+  say "Looking it up"
 
-    local artist album title
-    # Read metadata variables line-by-line from yt-dlp's output
-    {
-        IFS= read -r artist
-        IFS= read -r album
-        IFS= read -r title
-    } < <(yt-dlp --skip-download --ignore-errors --print '%(artist)s' --print '%(album)s' --print '%(title)s' "$url")
+  local artist album title
+  # Read metadata variables line-by-line from yt-dlp's output
+  {
+    IFS= read -r artist
+    IFS= read -r album
+    IFS= read -r title
+  } < <(yt-dlp --skip-download --ignore-errors --print '%(artist)s' --print '%(album)s' --print '%(title)s' "$url")
 
-    # If we couldn't even get a title, we can't create a meaningful filename.
-    if [ -z "$title" ]; then
-        shout "Warning: Could not extract a title from the URL. Cannot create .mln file."
-        return
-    fi
+  # If we couldn't even get a title, we can't create a meaningful filename.
+  if [ -z "$title" ]; then
+    shout "Warning: Could not extract a title from the URL. Cannot create .mln file."
+    return
+  fi
 
-    # Build the filename from available parts.
-    local parts=()
-    if [ -n "$artist" ] && [ "$artist" != "NA" ]; then parts+=("$artist"); fi
-    if [ -n "$album" ] && [ "$album" != "NA" ]; then parts+=("$album"); fi
-    parts+=("$title")
+  # Build the filename from available parts.
+  local parts=()
+  if [ -n "$artist" ] && [ "$artist" != "NA" ]; then parts+=("$artist"); fi
+  if [ -n "$album" ] && [ "$album" != "NA" ]; then parts+=("$album"); fi
+  parts+=("$title")
 
-    # Join the parts with " - " as the separator
-    local old_ifs="$IFS"
-    IFS=' - '
-    local base_filename="${parts[*]}"
-    IFS="$old_ifs"
+  # Join the parts with " - " as the separator
+  local old_ifs="$IFS"
+  IFS=' - '
+  local base_filename="${parts[*]}"
+  IFS="$old_ifs"
 
-    # Sanitize the final filename string
-    local sanitized_base
-    sanitized_base=$(echo "$base_filename" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's@[/\\?%*:|"<>]@_@g' -e 's/_\{2,\}/_/g' -e 's/^_//' -e 's/_$//')
-    local mln_filename="${sanitized_base}.mln"
+  # Sanitize the final filename string
+  local sanitized_base
+  sanitized_base=$(echo "$base_filename" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's@[/\\?%*:|"<>]@_@g' -e 's/_\{2,\}/_/g' -e 's/^_//' -e 's/_$//')
+  local mln_filename="${sanitized_base}.mln"
 
-    if [ ! -e "$mln_filename" ]; then
-        say "Created: $mln_filename"
-        echo "$url" > "$mln_filename"
-    fi
+  if [ ! -e "$mln_filename" ]; then
+    shout "Created: $mln_filename"
+    echo "$url" > "$mln_filename"
+  fi
 }
 
 shout() {
@@ -108,31 +109,35 @@ FILE=""
 VERBOSE=""
 
 while [ "$#" -gt 0 ]; do
-    case "$1" in
-        -p) EXECUTOR="do_open"; shift ;;
-        -s) SAVE_PERMANENTLY=true; shift ;;
-        -h|--help) print_usage; exit 0 ;;
-        -v) VERBOSE=1; shift ;;
-        -*) shout "Error: Unknown option: $1"; print_usage; exit 1 ;;
-        *) URL_OR_FILE="$1"; shift ;;
-    esac
+  case "$1" in
+    -p) EXECUTOR="do_open"; shift ;;
+    -s) SAVE_PERMANENTLY=true; shift ;;
+    -h|--help) print_usage; exit 0 ;;
+    -v) VERBOSE=1; shift ;;
+    -*) shout "Error: Unknown option: $1"; print_usage; exit 1 ;;
+    *) URL_OR_FILE="$1"; shift ;;
+  esac
 done
 
 # --- URL and Path Resolution ---
 if [ -z "$URL_OR_FILE" ]; then
-    shout "Error: No URL or file path provided."; print_usage; exit 1
+  shout "Error: No URL or file path provided."; print_usage; exit 1
 fi
 
 if [ -r "$URL_OR_FILE" ]; then
-    FILE="$URL_OR_FILE"
-    URL=$(head -n 1 "$URL_OR_FILE" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  FILE="$URL_OR_FILE"
+  URL=$(head -n 1 "$URL_OR_FILE" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
 else
-    URL="$URL_OR_FILE"
-    create_mln_from_url_if_needed "$URL"
+  if [ -n "$OFFLINE" ]; then
+    shout "We're offline"
+    exit 1
+  fi
+  URL="$URL_OR_FILE"
+  create_mln_from_url_if_needed "$URL"
 fi
 
 if [ -z "$URL" ]; then
-    shout "Error: No URL provided or the specified file was empty."; exit 1
+  shout "Error: No URL provided or the specified file was empty."; exit 1
 fi
 
 # --- Main Logic ---
@@ -140,64 +145,70 @@ URL_HASH=$(echo -n "$URL" | sha256sum | awk '{print $1}')
 mkdir -p "$CACHE_DIR" "$STORAGE_DIR"
 
 # Refined find to exclude metadata/subtitle files.
-FIND_OPTS=( -maxdepth 1 -name "$URL_HASH.*" ! -name "*.part" ! -name "*.json" ! -name "*.srt" ! -name "*.vtt" -print -quit )
-CACHED_FILE=$(find "$CACHE_DIR" "${FIND_OPTS[@]}")
-STORED_FILE=$(find "$STORAGE_DIR" "${FIND_OPTS[@]}")
+FIND_OPTS=( -maxdepth 1 -name "$URL_HASH.*" ! -name "*.json" ! -name "*.srt" ! -name "*.vtt" ! -name "*.ytdl" -print -quit )
 FINAL_FILE_PATH=""
 
+STORED_FILE=$(find "$STORAGE_DIR" "${FIND_OPTS[@]}")
 if [ -n "$STORED_FILE" ]; then
-    FINAL_FILE_PATH="$STORED_FILE"
-
-elif [ -n "$CACHED_FILE" ] && [ "$SAVE_PERMANENTLY" = true ]; then
-    say "Migrating file from cache to permanent storage..."
-    for file_to_move in "$CACHE_DIR/$URL_HASH".*; do
-        if [ -e "$file_to_move" ]; then
-            mv "$file_to_move" "$STORAGE_DIR/"
-        fi
-    done
-    FINAL_FILE_PATH=$(find "$STORAGE_DIR" "${FIND_OPTS[@]}")
-
-elif [ -n "$CACHED_FILE" ]; then
+  FINAL_FILE_PATH="$STORED_FILE"
+else
+  CACHED_FILE=$(find "$CACHE_DIR" "${FIND_OPTS[@]}")
+  if [ -n "$CACHED_FILE" ]; then
     FINAL_FILE_PATH="$CACHED_FILE"
+    if [ "$SAVE_PERMANENTLY" = true ]; then
+      say "Migrating file from cache to permanent storage..."
+      for file_to_move in "$CACHE_DIR/$URL_HASH".*; do
+        if [ -e "$file_to_move" ]; then
+          mv "$file_to_move" "$STORAGE_DIR/"
+        fi
+      done
+      FINAL_FILE_PATH=$(find "$STORAGE_DIR" "${FIND_OPTS[@]}")
+    fi
+  fi
 fi
 
-# --- Download/Resume Logic ---
+# if no file found, start a download
 if [ -z "$FINAL_FILE_PATH" ]; then
-    # File not found completely. Determine target directory for download.
-    TARGET_DIR="$CACHE_DIR"
-    if [ "$SAVE_PERMANENTLY" = true ]; then
-        TARGET_DIR="$STORAGE_DIR"
-    fi
+  if [ -n "$OFFLINE" ]; then
+    shout "We're offline"
+    exit 1
+  fi
 
-    # Check if a download is already running for this URL before starting a new one.
-    if is_download_running "$URL"; then
-        say "Download is already in progress for this URL. Attaching to it..."
-    else
-        say "File not found locally. Starting download to: $TARGET_DIR"
-        OUTPUT_TEMPLATE="$TARGET_DIR/$URL_HASH.%(ext)s"
-        yt-dlp --no-mtime "${YTDL_OPTS[@]}" -o "$OUTPUT_TEMPLATE" "$URL" &1>2 &
-    fi
+  TARGET_DIR="$CACHE_DIR"
+  if [ "$SAVE_PERMANENTLY" = true ]; then
+    TARGET_DIR="$STORAGE_DIR"
+  fi
 
-    # Whether we just started the download or attached to an existing one,
-    # we now poll for the partial file to appear or continue growing.
-    ATTEMPTS=0
-    MAX_ATTEMPTS=5 # 5 seconds timeout
-    while [ $ATTEMPTS -lt $MAX_ATTEMPTS ]; do
-        sleep 1
-        PART_FILE=$(find "$TARGET_DIR" -maxdepth 1 -name "$URL_HASH.*part" -print -quit)
-        if [ -n "$PART_FILE" ]; then
-            FINAL_FILE_PATH="$PART_FILE"
-            break
-        fi
-        ATTEMPTS=$((ATTEMPTS + 1))
-    done
+  # Check if a download is already running for this URL before starting a new one.
+  if is_download_running "$URL"; then
+    say "Download is already in progress for this URL. Attaching to it..."
+  else
+    say "File not found locally. Starting download to: $TARGET_DIR"
+    OUTPUT_TEMPLATE="$TARGET_DIR/$URL_HASH.%(ext)s"
+    yt-dlp --no-mtime "${YTDL_OPTS[@]}" -o "$OUTPUT_TEMPLATE" "$URL" 1>&2 &
+  fi
+
+  # Whether we just started the download or attached to an existing one,
+  # we now poll for the partial file to appear or continue growing.
+  ATTEMPTS=0
+  MAX_ATTEMPTS=5 # 10 seconds timeout
+  while [ $ATTEMPTS -lt $MAX_ATTEMPTS ]; do
+    sleep 2
+    FINAL_FILE_PATH=$(find "$TARGET_DIR" "${FIND_OPTS[@]}")
+    if [ -n "$FINAL_FILE_PATH" ]; then
+      break
+    fi
+    if ! is_download_running "$URL"; then
+      ATTEMPTS=$((ATTEMPTS + 1))
+    fi
+  done
 fi
 
 # --- Execution ---
 if [ -n "$FINAL_FILE_PATH" ]; then
-    "$EXECUTOR" "$FINAL_FILE_PATH"
-    exit 0
+  "$EXECUTOR" "$FINAL_FILE_PATH"
+  exit 0
 else
-    shout "Error: Timed out waiting for download file. It may have failed to start."
-    exit 1
+  shout "Error: Timed out waiting for download file. It may have failed to start."
+  exit 1
 fi
