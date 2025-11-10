@@ -190,10 +190,11 @@ if [ -z "$FINAL_FILE_PATH" ]; then
 
   # Whether we just started the download or attached to an existing one,
   # we now poll for the partial file to appear or continue growing.
+  MAX_ATTEMPTS=10
+  TIMEOUT_CYCLE=5
   ATTEMPTS=0
-  MAX_ATTEMPTS=5 # 10 seconds timeout
   while [ $ATTEMPTS -lt $MAX_ATTEMPTS ]; do
-    sleep 2
+    sleep $TIMEOUT_CYCLE
     FINAL_FILE_PATH=$(find "$TARGET_DIR" "${FIND_OPTS[@]}")
     if [ -n "$FINAL_FILE_PATH" ]; then
       break
@@ -202,6 +203,13 @@ if [ -z "$FINAL_FILE_PATH" ]; then
       ATTEMPTS=$((ATTEMPTS + 1))
     fi
   done
+
+  # wait one more cycle because some times downloads finish real quick, let's
+  # return the full file instead if so
+  if [[ "$FINAL_FILE_PATH" =~ ".part" ]]; then
+    sleep $TIMEOUT_CYCLE
+    FINAL_FILE_PATH=$(find "$TARGET_DIR" "${FIND_OPTS[@]}")
+  fi
 fi
 
 # --- Execution ---
