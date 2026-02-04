@@ -51,8 +51,9 @@ fi
 # Check for special URL cases, like SoundCloud Likes
 YTDLP_EXTRA_ARGS=() # Initialize as an empty array
 IS_REVERSE=
-if [[ "$PLAYLIST_URL" == *soundcloud.com/*/likes* ]]; then
-    echo "SoundCloud Likes URL detected. Reversing playlist to have newest items last."
+if [[ "$PLAYLIST_URL" == *soundcloud.com/*/likes* ]] ||
+   [[ "$PLAYLIST_URL" == *youtube.com/playlist\?list=LL ]]; then
+    echo "Likes URL detected. Reversing playlist to have newest items last."
     YTDLP_EXTRA_ARGS+=(--playlist-reverse)
     IS_REVERSE=true
 fi
